@@ -80,10 +80,23 @@ Then unplug and replug the glasses if they were connected.
    Move the mouse to the right, past the main monitor and the glasses' own output, and
    it enters the virtual screen. Drag windows there like on any monitor.
 
+### Shortcuts
+
+Always available while the app runs (none of them takes a key you type in normal text):
+
+| Shortcut | Action |
+|---|---|
+| **Meta+Space** | control mode on / off (see below) |
+| **Meta+Ctrl+Home** | reset the view: show all screens, stop following, put them in front of you |
+| **Meta+Ctrl+N** | add a new virtual screen (KDE asks what to show) |
+| **Meta+Ctrl+H** | hide / show all screens (clear view of the room) |
+| **Meta+Ctrl+F** | screens follow your head (like a normal monitor) / stay in space |
+| **Meta+Ctrl+Q** | quit: virtual screens close, the glasses become a normal monitor again |
+
 ### Control mode
 
-While the app is running, press **Meta+Space**. The screen you are looking at gets an
-orange frame and these keys act on it:
+Press **Meta+Space**. A message on the main monitor confirms it, the screen you are
+looking at gets an orange frame, and these keys act on it:
 
 | Key | Action |
 |---|---|
@@ -93,16 +106,13 @@ orange frame and these keys act on it:
 | Enter | bring the screen in front of where you look |
 | Home | recenter all screens in front of you |
 | Tab | select the next screen |
-| `N` | add a new virtual screen (KDE asks what to show) |
 | Delete | close the selected screen |
-| `F` | screens follow your head (like a normal monitor) / stay in space |
-| `H` | hide / show all screens (clear view of the room) |
-| `Q` | quit: virtual screens close, the glasses become a normal monitor again |
 | Esc or Meta+Space | leave control mode |
 
-While control mode is on, these keys don't reach your apps; they are released as soon
-as you leave it (and automatically after 30 s without a key press). All shortcuts can be
-changed in **System Settings → Keyboard → Shortcuts → RayNeo AR Screens**.
+Control mode uses no letter keys, so typing while it is on can't trigger anything; the
+keys above don't reach your apps until you leave it (it also ends by itself after 10 s
+without one of them). All shortcuts can be changed in **System Settings → Keyboard →
+Shortcuts → RayNeo AR Screens**.
 
 ### Display layout
 
@@ -128,7 +138,7 @@ rayneoctl brightness up|down
 rayneoctl screen status          # screens, positions, sizes
 rayneoctl screen zoom in|out|reset
 rayneoctl screen move left|right|up|down
-rayneoctl screen add | remove | quit
+rayneoctl screen add | remove | reset | quit
 ```
 
 `rayneo-screen --help` lists the renderer's options, for example `--fov` (the glasses'
@@ -142,7 +152,7 @@ screens and choose again.
 |---|---|
 | `rayneoctl status` shows `connected: no` with the glasses plugged in | Install the udev rule (step 3) and replug the glasses. |
 | Screens don't move with your head | `rayneoctl status` should show `imu: streaming, 500 Hz`. If not, replug the glasses. |
-| Screen drifted off to the side | Meta+Space → Home recenters everything. |
+| Screen drifted off, is hidden, or follows your head | **Meta+Ctrl+Home** resets the view. |
 | The dialog appears on every launch | The choice is stored in `~/.config/rayneo/`; make sure that folder is writable. |
 | Mouse ends up somewhere odd after a crash | Run `rayneo-arrange --restore`, or fix the layout in Display Settings. |
 | Start over with the screen layout | `rm -r ~/.config/rayneo` (or launch with `rayneo-screen --pick`). |

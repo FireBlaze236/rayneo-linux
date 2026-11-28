@@ -744,12 +744,18 @@ public:
                 return "error: follow on|off|toggle";
             if (was && !follow_)
                 sendControl("recenter"); // leave the screens where you are looking now
-            return "ok";
+            return follow_ ? "ok: AR screens follow your head" : "ok: AR screens stay in space";
         }
         if (cmd == "hide") {
             if (!setFlag(hidden_))
                 return "error: hide on|off|toggle";
-            return "ok";
+            return hidden_ ? "ok: AR screens hidden" : "ok: AR screens shown";
+        }
+        if (cmd == "reset") { // way back from anything confusing: visible, in space, in front
+            hidden_ = false;
+            follow_ = false;
+            sendControl("recenter");
+            return "ok: AR view reset";
         }
         if (cmd == "recenter")
             return sendControl("recenter") ? "ok" : "error: rayneod not running";

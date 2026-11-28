@@ -1,21 +1,27 @@
 // rayneo-shortcuts: KDE global shortcuts for rayneo-screen.
 //
-// One shortcut is always active: Meta+Space toggles control mode (it starts rayneo-screen
-// first if it isn't running). While control mode is on, plain keys are grabbed globally
-// and act on the screen you were looking at; leaving control mode releases them, so the
-// keyboard is back to normal immediately:
+// Always active (none of them takes a key you type in normal text):
+//   Meta+Space        control mode on / off (starts rayneo-screen if it isn't running)
+//   Meta+Ctrl+Home    reset the view: show all screens, stop following, recenter
+//   Meta+Ctrl+N       add a virtual screen
+//   Meta+Ctrl+H       hide / show all screens
+//   Meta+Ctrl+F       screens follow your head / stay in space
+//   Meta+Ctrl+Q       quit (glasses back to a normal monitor)
 //
-//   Arrows     move the screen around you        Enter   bring it in front of you
-//   + / -      bigger / smaller                  0       default size
-//   Tab        select the next screen            Home    recenter everything
-//   N          add a virtual screen              Delete  close the screen
-//   F          screens follow your head          H       hide / show all screens
-//   Q          quit (glasses back to a normal monitor)
-//   Esc or Meta+Space   leave control mode (also after 30 s without a key)
+// Control mode grabs a few keys globally and acts on the screen you were looking at; no
+// letters, so typing while it's on doesn't trigger anything:
+//   Arrows   move the screen around you          Enter    bring it in front of you
+//   + / -    bigger / smaller                    0        default size
+//   Tab      select the next screen              Home     recenter everything
+//   Delete   close the screen                    Esc      leave control mode
+// It ends with Meta+Space, Esc, or 10 s without one of its keys. A message on the main
+// monitor shows when it turns on and off.
 //
 // All shortcuts can be changed in System Settings > Keyboard > Shortcuts > RayNeo AR Screens.
 #include <QAction>
 #include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCall>
 #include <QGuiApplication>
 #include <QKeySequence>
 #include <QProcess>
@@ -42,7 +48,6 @@ struct ModalKey {
     const char* text;
     std::vector<int> keys;
     const char* command; // sent to rayneo-screen; nullptr = leave control mode
-    bool leaveAfter = false;
 };
 
 const std::vector<ModalKey> kModalKeys = {
@@ -56,13 +61,28 @@ const std::vector<ModalKey> kModalKeys = {
     {"center", "Bring screen in front of you", {Qt::Key_Return, Qt::Key_Enter}, "center"},
     {"next", "Select next screen", {Qt::Key_Tab}, "next"},
     {"recenter", "Recenter all screens", {Qt::Key_Home}, "recenter"},
-    {"add", "Add a virtual screen", {Qt::Key_N}, "add", true}, // the portal dialog needs the keys
     {"remove", "Close the screen", {Qt::Key_Delete}, "remove"},
-    {"follow", "Screens follow your head", {Qt::Key_F}, "follow toggle"},
-    {"hide", "Hide or show screens", {Qt::Key_H}, "hide toggle"},
-    {"quit", "Quit AR screens", {Qt::Key_Q}, "quit", true},
     {"leave", "Leave control mode", {Qt::Key_Escape}, nullptr},
 };
+
+struct GlobalKey {
+    const char* id;
+    const char* text;
+    QKeyCombination key;
+    const char* command;
+    bool leaveControlFirst; // the action needs the keyboard back (dialog, quitting)
+};
+
+const std::vector<GlobalKey> kGlobalKeys = {
+    {"view-reset", "Reset view (show, stop following, recenter)", Qt::META | Qt::CTRL | Qt::Key_Home, "reset", false},
+    {"screen-add", "Add a virtual screen", Qt::META | Qt::CTRL | Qt::Key_N, "add", true},
+    {"screens-hide", "Hide or show screens", Qt::META | Qt::CTRL | Qt::Key_H, "hide toggle", false},
+    {"screens-follow", "Screens follow your head", Qt::META | Qt::CTRL | Qt::Key_F, "follow toggle", false},
+    {"app-quit", "Quit AR screens", Qt::META | Qt::CTRL | Qt::Key_Q, "quit", true},
+};
+
+// Actions of earlier versions (plain-letter keys in control mode): removed from KDE.
+const char* const kStaleActions[] = {"add", "follow", "hide", "quit"};
 
 QList<QKeySequence> sequences(const std::vector<int>& keys)
 {
@@ -81,19 +101,28 @@ std::string screenBinary()
     return "rayneo-screen";
 }
 
+// Plasma's on-screen display (the bubble used for volume / brightness changes).
+void osd(const QString& text)
+{
+    QDBusMessage m = QDBusMessage::createMethodCall(QStringLiteral("org.kde.plasmashell"), QStringLiteral("/org/kde/osdService"),
+                                                    QStringLiteral("org.kde.osdService"), QStringLiteral("showText"));
+    m << QStringLiteral("video-display") << text;
+    QDBusConnection::sessionBus().asyncCall(m);
+}
+
 class Shortcuts : public QObject {
 public:
     Shortcuts()
     {
         toggle_ = makeAction("control-mode", "Toggle screen control mode");
-        const QList<QKeySequence> key{QKeySequence(Qt::META | Qt::Key_Space)};
-        KGlobalAccel::self()->setDefaultShortcut(toggle_, key);
-        KGlobalAccel::self()->setShortcut(toggle_, key); // keeps a binding changed in System Settings
-        const auto active = KGlobalAccel::self()->shortcut(toggle_);
-        std::fprintf(stderr, "control mode: %s\n",
-                     active.isEmpty() ? "NO SHORTCUT (taken? set one in System Settings)"
-                                      : active.first().toString().toUtf8().constData());
+        bind(toggle_, QKeySequence(Qt::META | Qt::Key_Space));
         connect(toggle_, &QAction::triggered, this, [this] { setControl(!control_); });
+
+        for (const GlobalKey& g : kGlobalKeys) {
+            QAction* a = makeAction(g.id, g.text);
+            bind(a, QKeySequence(g.key));
+            connect(a, &QAction::triggered, this, [this, &g] { onGlobal(g); });
+        }
 
         for (const ModalKey& m : kModalKeys) {
             QAction* a = makeAction(m.id, m.text);
@@ -101,9 +130,14 @@ public:
             connect(a, &QAction::triggered, this, [this, &m] { onModal(m); });
             modal_.push_back({a, &m});
         }
+        for (const char* id : kStaleActions) {
+            QAction* stale = makeAction(id, id);
+            KGlobalAccel::self()->removeAllShortcuts(stale);
+            delete stale;
+        }
 
         idle_.setSingleShot(true);
-        idle_.setInterval(30000);
+        idle_.setInterval(10000);
         connect(&idle_, &QTimer::timeout, this, [this] { setControl(false); });
     }
 
@@ -119,25 +153,41 @@ private:
         return a;
     }
 
+    // Default binding; a binding changed in System Settings wins.
+    void bind(QAction* a, const QKeySequence& key)
+    {
+        KGlobalAccel::self()->setDefaultShortcut(a, {key});
+        KGlobalAccel::self()->setShortcut(a, {key});
+        const auto active = KGlobalAccel::self()->shortcut(a);
+        std::fprintf(stderr, "%-12s %s\n", a->objectName().toUtf8().constData(),
+                     active.isEmpty() ? "NO SHORTCUT (taken? set one in System Settings)"
+                                      : active.first().toString().toUtf8().constData());
+    }
+
     void setControl(bool on)
     {
+        if (on == control_)
+            return;
         if (on) {
-            std::string reply;
-            if (!sendControl("control on", &reply, screenSocketPath())) {
+            if (!sendControl("control on", nullptr, screenSocketPath())) {
                 // Not running: start it; press the shortcut again once the screens are up.
                 std::fprintf(stderr, "starting rayneo-screen\n");
+                osd(QStringLiteral("Starting RayNeo AR Screens"));
                 QProcess::startDetached(QString::fromStdString(screenBinary()), {});
                 return;
             }
-        } else if (control_) {
-            sendControl("control off", nullptr, screenSocketPath());
         }
+        // Keys are released before anything else happens (e.g. a quit right after).
         control_ = on;
         grab(on);
-        if (on)
+        if (on) {
             idle_.start();
-        else
+            osd(QStringLiteral("AR control mode: arrows move · +/− size · Enter center · Esc done"));
+        } else {
             idle_.stop();
+            sendControl("control off", nullptr, screenSocketPath());
+            osd(QStringLiteral("AR control mode off"));
+        }
     }
 
     void grab(bool on)
@@ -156,13 +206,25 @@ private:
             setControl(false);
             return;
         }
-        std::string reply;
-        if (!sendControl(m.command, &reply, screenSocketPath())) {
+        if (!sendControl(m.command, nullptr, screenSocketPath()))
             setControl(false); // rayneo-screen went away
+    }
+
+    void onGlobal(const GlobalKey& g)
+    {
+        if (g.leaveControlFirst)
+            setControl(false);
+        std::string reply;
+        if (!sendControl(g.command, &reply, screenSocketPath())) {
+            osd(QStringLiteral("RayNeo AR Screens is not running"));
             return;
         }
-        if (m.leaveAfter)
-            setControl(false);
+        while (!reply.empty() && (reply.back() == '\n' || reply.back() == ' '))
+            reply.pop_back();
+        if (reply.rfind("ok: ", 0) == 0)
+            reply = reply.substr(4);
+        if (reply != "ok")
+            osd(QString::fromStdString(reply));
     }
 
     QAction* toggle_ = nullptr;
@@ -175,7 +237,7 @@ private:
 
 int main(int argc, char** argv)
 {
-    // No windows: KGlobalAccel only needs D-Bus.
+    // No windows: KGlobalAccel and the OSD only need D-Bus.
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
