@@ -16,7 +16,7 @@ stay put while you look around, like RayNeo's own Windows app.
   saved and restored on the next launch, without asking again.
 - **Per-screen follow locks**: a screen can follow your head left-right, up-down, or both,
   while the others stay put.
-- **Control mode** on a global shortcut to move, resize, push back, turn towards you, lock,
+- **Control mode** on a global shortcut to move, resize, tilt, turn towards you, lock,
   add and remove screens, without keys that typing could trigger by accident.
 - **One app to launch**: it starts and stops everything else it needs.
 - **Safe for the glasses**: only a short allowlist of runtime commands is ever sent
@@ -94,7 +94,7 @@ Then unplug and replug the glasses if they were connected.
 - **Build a wall of screens**: look at a screen and press **Meta+Ctrl+N**. Pick "new
   virtual screen" in the dialog; it appears to the right, on the same plane and at the
   same size. Repeat for more.
-- **Rearrange**: Meta+Space, look at a screen, then arrows / PgUp / PgDn / `+` `-`.
+- **Rearrange**: Meta+Space, look at a screen, then arrows / `+` `-`.
   Press `L` to turn every screen to face you from where it is.
   Leave control mode and KDE's monitor order updates to match.
 - **A screen that stays with you**: in control mode, **Shift+←** makes the selected
@@ -124,7 +124,7 @@ looking at gets an orange frame, and these keys act on it:
 | Arrows | slide the screen along its wall (left / right / up / down) |
 | `+` / `-` | bigger / smaller |
 | `0` | default size |
-| PgUp / PgDn | push the screen farther away / pull it closer |
+| Ctrl+← / Ctrl+→ | tilt **all** screens counter-clockwise / clockwise relative to your head (roll), e.g. when the glasses sit slightly crooked |
 | Shift+← / Shift+→ | screen follows your head **left-right** (toggle) |
 | Shift+↑ / Shift+↓ | screen follows your head **up-down** (toggle) |
 | Enter | **recenter**: the whole arrangement turns around you so the selected screen is in front; the screens keep their positions relative to each other |
@@ -172,7 +172,8 @@ rayneoctl brightness up|down
 rayneoctl screen status          # screens, positions, sizes
 rayneoctl screen zoom in|out|reset
 rayneoctl screen move left|right|up|down
-rayneoctl screen depth farther|closer
+rayneoctl screen depth farther|closer   # distance (looks like resizing; keeps walls aligned)
+rayneoctl screen roll left|right|reset   # tilt all screens relative to your head
 rayneoctl screen lock horizontal|vertical
 rayneoctl screen face [all|selected]   # turn screens to face you
 rayneoctl screen recenter selected     # turn the arrangement so that screen is in front
@@ -232,7 +233,7 @@ rm -r ~/.config/rayneo
 | `rayneo-arrange` | Lines up the KDE outputs (finds the glasses by the name in their EDID; `--order` gives the virtual monitors' left-to-right order). |
 
 Settings live in `~/.config/rayneo/`: `screens.conf` (one line per screen: position,
-width, facing and follow locks) and one portal restore token per screen.
+width, facing and follow locks, plus the view tilt) and one portal restore token per screen.
 
 The glasses speak 64-byte HID reports: the host sends `66 <command> <value> …`, the
 glasses answer `99 <type> …`. Type `0x65` frames carry the IMU sample (accelerometer in

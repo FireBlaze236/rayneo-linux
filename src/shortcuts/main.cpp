@@ -13,7 +13,8 @@
 // or quit anything:
 //   Arrows        slide the screen along its wall     Enter    recenter (layout kept)
 //   + / -         bigger / smaller                    0        default size
-//   PgUp / PgDn   push it farther / pull it closer    Tab      select the next screen
+//   Ctrl+Left/Right   tilt all screens (roll relative to your head)
+//   Tab           select the next screen
 //   Shift+Left/Right  screen follows your head left-right (toggle)
 //   Shift+Up/Down     screen follows your head up-down (toggle)
 //   Shift+Enter   bring only this screen in front of you
@@ -64,8 +65,8 @@ const std::vector<ModalKey> kModalKeys = {
     {"zoom-in", "Make screen bigger", {Qt::Key_Equal, Qt::Key_Plus}, "zoom in"},
     {"zoom-out", "Make screen smaller", {Qt::Key_Minus}, "zoom out"},
     {"zoom-reset", "Default screen size", {Qt::Key_0}, "zoom reset"},
-    {"depth-farther", "Push screen farther away", {Qt::Key_PageUp}, "depth farther"},
-    {"depth-closer", "Pull screen closer", {Qt::Key_PageDown}, "depth closer"},
+    {"roll-left", "Tilt all screens counter-clockwise", {Qt::CTRL | Qt::Key_Left}, "roll left"},
+    {"roll-right", "Tilt all screens clockwise", {Qt::CTRL | Qt::Key_Right}, "roll right"},
     {"lock-horizontal", "Screen follows head left-right (toggle)", {Qt::SHIFT | Qt::Key_Left, Qt::SHIFT | Qt::Key_Right}, "lock horizontal"},
     {"lock-vertical", "Screen follows head up-down (toggle)", {Qt::SHIFT | Qt::Key_Up, Qt::SHIFT | Qt::Key_Down}, "lock vertical"},
     {"recenter-selected", "Recenter: turn all screens so the selected one is in front", {Qt::Key_Return, Qt::Key_Enter}, "recenter selected"},
@@ -93,7 +94,7 @@ const std::vector<GlobalKey> kGlobalKeys = {
 };
 
 // Actions of earlier versions (plain-letter keys in control mode): removed from KDE.
-const char* const kStaleActions[] = {"add", "follow", "hide", "quit", "recenter"};
+const char* const kStaleActions[] = {"add", "follow", "hide", "quit", "recenter", "depth-farther", "depth-closer"};
 
 QList<QKeySequence> sequences(const std::vector<QKeyCombination>& keys)
 {
@@ -193,7 +194,7 @@ private:
         grab(on);
         if (on) {
             idle_.start();
-            osd(QStringLiteral("AR control mode: arrows move · +/− size · PgUp/PgDn depth · Enter recenter · L face you · Esc done"));
+            osd(QStringLiteral("AR control mode: arrows move · +/− size · Ctrl+arrows tilt · Enter recenter · L face you · Esc done"));
         } else {
             idle_.stop();
             sendControl("control off", nullptr, screenSocketPath());

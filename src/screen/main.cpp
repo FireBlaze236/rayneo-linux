@@ -213,7 +213,8 @@ void rotatePlacement(Placement& p, const glm::quat& q)
 // Lines of ~/.config/rayneo/screens.conf:
 //   v2: slot x y z width yaw pitch followYaw followPitch
 //   v1 (older, screens on a sphere): slot yaw pitch scale
-std::vector<Placement> loadLayout(float tanH)
+//   view-roll <degrees>: tilt of all screens relative to the head (counter-clockwise +)
+std::vector<Placement> loadLayout(float tanH, float* viewRollDeg)
 {
     std::vector<Placement> out;
     std::ifstream f(configDir() / "screens.conf");
@@ -221,6 +222,11 @@ std::vector<Placement> loadLayout(float tanH)
     while (std::getline(f, line)) {
         if (line.empty() || line[0] == '#')
             continue;
+        if (line.rfind("view-roll ", 0) == 0) {
+            if (viewRollDeg)
+                *viewRollDeg = std::clamp(std::strtof(line.c_str() + 10, nullptr), -30.0f, 30.0f);
+            continue;
+        }
         std::istringstream ss(line);
         std::vector<float> v;
         float x;
@@ -678,7 +684,7 @@ public:
             screens_.push_back(std::move(s));
             return;
         }
-        std::vector<Placement> layout = opt_.pick ? std::vector<Placement>{} : loadLayout(tanH_);
+        std::vector<Placement> layout = opt_.pick ? std::vector<Placement>{} : loadLayout(tanH_, &viewRollDeg_);
         // Older versions kept a single token under another name.
         const fs::path legacy = configDir() / "screencast-restore-token";
         std::error_code ec;
@@ -814,6 +820,23 @@ public:
             }
             saveLayout();
             return reply;
+        }
+        if (cmd == "roll") { // tilt every screen relative to the head, about the line of sight
+            if (arg == "left")
+                viewRollDeg_ = std::min(viewRollDeg_ + 1.0f, 30.0f);
+            else if (arg == "right")
+                viewRollDeg_ = std::max(viewRollDeg_ - 1.0f, -30.0f);
+            else if (arg == "reset")
+                viewRollDeg_ = 0.0f;
+            else
+                return "error: roll left|right|reset";
+            saveLayout();
+            if (std::abs(viewRollDeg_) < 0.5f)
+                return "ok: screens level";
+            char buf[64];
+            std::snprintf(buf, sizeof buf, "ok: screens tilted %.0f° %s", std::abs(viewRollDeg_),
+                          viewRollDeg_ > 0 ? "counter-clockwise" : "clockwise");
+            return buf;
         }
         if (cmd == "face") { // every screen (or with "selected", just that one) turns to face you
             if (arg == "selected") {
@@ -1129,6 +1152,7 @@ private:
         fs::create_directories(configDir(), ec);
         std::ofstream f(configDir() / "screens.conf");
         f << "# v2: slot x y z width yaw pitch followYaw followPitch  (metres, degrees; written by rayneo-screen)\n";
+        f << "view-roll " << viewRollDeg_ << "\n";
         auto line = [&](const Placement& p) {
             f << p.slot << " " << p.pos.x << " " << p.pos.y << " " << p.pos.z << " " << p.width << " " << p.yawDeg
               << " " << p.pitchDeg << " " << (p.followYaw ? 1 : 0) << " " << (p.followPitch ? 1 : 0) << "\n";
@@ -1143,8 +1167,11 @@ private:
     {
         std::string out;
         char buf[320];
-        std::snprintf(buf, sizeof buf, "control mode: %s\nfollow head: %s\nhidden: %s\npending dialogs: %d\n",
-                      control_ ? "on" : "off", follow_ ? "yes" : "no", hidden_ ? "yes" : "no", worker_.pending());
+        std::snprintf(buf, sizeof buf,
+                      "control mode: %s\nfollow head: %s\nhidden: %s\nview roll: %.0f deg (counter-clockwise +)\n"
+                      "pending dialogs: %d\n",
+                      control_ ? "on" : "off", follow_ ? "yes" : "no", hidden_ ? "yes" : "no", viewRollDeg_,
+                      worker_.pending());
         out += buf;
         const int gazed = gazedScreen();
         for (size_t i = 0; i < screens_.size(); i++) {
@@ -1217,7 +1244,10 @@ private:
             return;
         const float aspect = ph > 0 ? static_cast<float>(pw) / static_cast<float>(ph) : 16.0f / 9.0f;
         const glm::mat4 proj = glm::perspective(vfov_, aspect, 0.05f, 100.0f);
-        const glm::mat4 view = glm::mat4_cast(glm::conjugate(follow_ ? glm::quat(1, 0, 0, 0) : head_));
+        // The roll turns the whole picture about the line of sight (+Z towards the viewer):
+        // positive is counter-clockwise as you see it.
+        const glm::mat4 view = glm::rotate(glm::mat4(1), glm::radians(viewRollDeg_), glm::vec3(0, 0, 1)) *
+                               glm::mat4_cast(glm::conjugate(follow_ ? glm::quat(1, 0, 0, 0) : head_));
         glUseProgram(prog_);
         glUniform2f(uGrid_, 16.0f, 9.0f);
         glUniform1i(uTex_, 0);
@@ -1252,6 +1282,7 @@ private:
     bool arrangedOnce_ = false;
     bool control_ = false, follow_ = false, hidden_ = false;
     int selected_ = -1;
+    float viewRollDeg_ = 0.0f; // tilt of all screens relative to the head
 
     PoseReader pose_;
     Stabilizer stabilizer_;
