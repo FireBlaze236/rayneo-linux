@@ -1,0 +1,7 @@
+# build output
+/build/
+compile_commands.json
+
+# python
+__pycache__/
+*.pyc

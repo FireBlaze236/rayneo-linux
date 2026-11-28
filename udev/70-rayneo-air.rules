@@ -1,0 +1,8 @@
+# RayNeo AR glasses (TCL / T&A Mobile, USB 1bbb:af50 - Air 2/3s/4/4s/4 Pro share this id).
+# Lets the user logged in at the seat (uaccess) and members of plugdev open the glasses'
+# IMU / control HID interface without root. The kernel's usbhid driver stays bound.
+#
+# Install:
+#   sudo install -m 644 udev/70-rayneo-air.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1bbb", ATTRS{idProduct}=="af50", MODE="0660", GROUP="plugdev", TAG+="uaccess"

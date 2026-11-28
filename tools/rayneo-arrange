@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Arrange KDE outputs for the RayNeo virtual screens, left to right without gaps:
+
+    desktop monitors | glasses' own output | virtual screen 1 | virtual screen 2 | ...
+
+    rayneo-arrange            apply that layout
+    rayneo-arrange --restore  same, ignoring virtual screens (used while they close)
+
+The glasses are found by the name in their EDID ("SmartGlasses"), whichever port they
+use. Only output positions change; everything else in the display setup is left alone.
+"""
+import glob
+import json
+import os
+import subprocess
+import sys
+
+GLASSES_EDID_NAME = "SmartGlasses"
+
+
+def edid_product_name(path):
+    try:
+        with open(path, "rb") as f:
+            edid = f.read()
+    except OSError:
+        return None
+    for off in range(54, 126, 18):  # the four 18-byte descriptors of the base block
+        d = edid[off:off + 18]
+        if len(d) == 18 and d[:3] == b"\0\0\0" and d[3] == 0xFC:
+            return d[5:].split(b"\n")[0].decode("ascii", "replace").strip()
+    return None
+
+
+def glasses_connectors():
+    names = set()
+    for conn in glob.glob("/sys/class/drm/card*-*"):
+        if edid_product_name(os.path.join(conn, "edid")) == GLASSES_EDID_NAME:
+            names.add(os.path.basename(conn).split("-", 1)[1])  # card1-HDMI-A-1 -> HDMI-A-1
+    return names
+
+
+def logical_size(o):
+    scale = o.get("scale") or 1.0
+    w, h = o["size"]["width"], o["size"]["height"]
+    if o.get("rotation") in (2, 8):  # rotated left / right
+        w, h = h, w
+    return round(w / scale), round(h / scale)
+
+
+def main():
+    restore = "--restore" in sys.argv[1:]
+    result = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit("kscreen-doctor failed: " + result.stderr.strip())
+    outputs = [o for o in json.loads(result.stdout)["outputs"]
+               if o.get("connected") and o.get("enabled") is not False]
+
+    glasses_names = glasses_connectors()
+    glasses = [o for o in outputs if o["name"] in glasses_names]
+    virtual = sorted((o for o in outputs if o["name"].startswith("Virtual-")), key=lambda o: o["id"])
+    desktop = [o for o in outputs if o not in glasses and o not in virtual]
+    if not desktop:
+        print("rayneo-arrange: no desktop monitor found, nothing to do")
+        return 0
+
+    primary = min(desktop, key=lambda o: o.get("priority") or 99)
+    y = primary["pos"]["y"]
+    x = max(o["pos"]["x"] + logical_size(o)[0] for o in desktop)
+    moves = {}
+    for o in glasses + ([] if restore else virtual):
+        moves[o["id"]] = (x, y)
+        x += logical_size(o)[0]
+
+    by_id = {o["id"]: o for o in outputs}
+    args = [f"output.{oid}.position.{px},{py}" for oid, (px, py) in moves.items()
+            if (by_id[oid]["pos"]["x"], by_id[oid]["pos"]["y"]) != (px, py)]
+    if not args:
+        print("rayneo-arrange: already arranged")
+        return 0
+    subprocess.run(["kscreen-doctor", *args], check=False, capture_output=True)
+    for oid, (px, py) in moves.items():
+        print(f"rayneo-arrange: {by_id[oid]['name']} -> {px},{py}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
