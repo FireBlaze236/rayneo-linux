@@ -3,8 +3,9 @@
 
     desktop monitors | glasses' own output | virtual screen 1 | virtual screen 2 | ...
 
-    rayneo-arrange            apply that layout
-    rayneo-arrange --restore  same, ignoring virtual screens (used while they close)
+    rayneo-arrange                       apply that layout (virtual screens by creation)
+    rayneo-arrange --order NAME,NAME,..  virtual screens in this order, left to right
+    rayneo-arrange --restore             same, ignoring virtual screens (used while they close)
 
 The glasses are found by the name in their EDID ("SmartGlasses"), whichever port they
 use. Only output positions change; everything else in the display setup is left alone.
@@ -48,7 +49,11 @@ def logical_size(o):
 
 
 def main():
-    restore = "--restore" in sys.argv[1:]
+    args = sys.argv[1:]
+    restore = "--restore" in args
+    order = []
+    if "--order" in args and args.index("--order") + 1 < len(args):
+        order = [n for n in args[args.index("--order") + 1].split(",") if n]
     result = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True)
     if result.returncode != 0:
         sys.exit("kscreen-doctor failed: " + result.stderr.strip())
@@ -57,7 +62,9 @@ def main():
 
     glasses_names = glasses_connectors()
     glasses = [o for o in outputs if o["name"] in glasses_names]
-    virtual = sorted((o for o in outputs if o["name"].startswith("Virtual-")), key=lambda o: o["id"])
+    rank = {name: i for i, name in enumerate(order)}
+    virtual = sorted((o for o in outputs if o["name"].startswith("Virtual-")),
+                     key=lambda o: (rank.get(o["name"], len(rank)), o["id"]))
     desktop = [o for o in outputs if o not in glasses and o not in virtual]
     if not desktop:
         print("rayneo-arrange: no desktop monitor found, nothing to do")

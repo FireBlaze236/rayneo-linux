@@ -7,8 +7,11 @@
 // This is the app to start: it brings up rayneod (head tracking) and rayneo-shortcuts
 // (Meta+Space) when they aren't running already, and stops them again on exit.
 //
+// Screens are flat panels at real 3D positions around your head (a new one continues the
+// wall of its neighbour); each can follow the head on its horizontal and/or vertical axis.
+//
 // Control mode (toggled by rayneo-shortcuts, Meta+Space by default) selects the screen you
-// are looking at and lets you move, resize, add and remove screens. Everything is also
+// are looking at and lets you move, resize, lock, add and remove screens. Everything is also
 // reachable with `rayneoctl screen <command>`; see App::command() for the list. The window
 // itself ignores the keyboard (except with --windowed, for debugging).
 #include <algorithm>
@@ -59,9 +62,13 @@ namespace {
 
 volatile std::sig_atomic_t g_stop = 0;
 
-constexpr float kMoveStepDeg = 5.0f;
+// Screens are flat panels placed in 3D around your head (metres; X right, Y up, Z back).
+constexpr float kDefaultDistanceM = 1.5f;
+constexpr float kMoveStep = 0.1f;   // fraction of the screen's width per arrow press
 constexpr float kZoomStep = 1.1f;
-constexpr float kGapDeg = 2.0f; // between neighbouring screens
+constexpr float kDepthStep = 1.15f;
+constexpr float kMinDistanceM = 0.4f, kMaxDistanceM = 8.0f;
+constexpr float kGapM = 0.04f;      // between neighbouring screens on a wall
 
 struct Options {
     std::string display = "SmartGlasses";
@@ -161,22 +168,75 @@ void saveToken(int slot, const std::string& token)
 
 struct Placement {
     int slot = 0;
-    float yawDeg = 0;   // + is to the left
-    float pitchDeg = 0; // + is up
-    float scale = 0.85f;
+    glm::vec3 pos{0, 0, -kDefaultDistanceM}; // centre of the panel
+    float width = 1.0f;                      // metres; the height follows the captured aspect
+    float yawDeg = 0, pitchDeg = 0;          // which way the panel faces (0, 0: straight at you)
+    bool followYaw = false;                  // moves with the head left-right
+    bool followPitch = false;                // moves with the head up-down
 };
 
-std::vector<Placement> loadLayout()
+glm::quat yawPitchQuat(float yawDeg, float pitchDeg)
+{
+    return glm::angleAxis(glm::radians(yawDeg), glm::vec3(0, 1, 0)) *
+           glm::angleAxis(glm::radians(pitchDeg), glm::vec3(1, 0, 0));
+}
+
+glm::quat placementRotation(const Placement& p) { return yawPitchQuat(p.yawDeg, p.pitchDeg); }
+
+// Yaw (left +) and pitch (up +) of a rotation's forward (-Z) direction, in degrees.
+glm::vec2 gazeYawPitch(const glm::quat& q)
+{
+    const glm::vec3 f = q * glm::vec3(0, 0, -1);
+    return glm::degrees(glm::vec2(std::atan2(-f.x, -f.z), std::asin(std::clamp(f.y, -1.0f, 1.0f))));
+}
+
+// Horizontal direction of a point seen from the head, degrees (left +).
+float azimuthDeg(const glm::vec3& p) { return glm::degrees(std::atan2(-p.x, -p.z)); }
+
+// Turns a placement around the head (the origin): position and facing.
+void rotatePlacement(Placement& p, const glm::quat& q)
+{
+    p.pos = q * p.pos;
+    const glm::vec2 yp = gazeYawPitch(q * placementRotation(p));
+    p.yawDeg = yp.x;
+    p.pitchDeg = yp.y;
+}
+
+// Lines of ~/.config/rayneo/screens.conf:
+//   v2: slot x y z width yaw pitch followYaw followPitch
+//   v1 (older, screens on a sphere): slot yaw pitch scale
+std::vector<Placement> loadLayout(float tanH)
 {
     std::vector<Placement> out;
     std::ifstream f(configDir() / "screens.conf");
     std::string line;
     while (std::getline(f, line)) {
-        std::istringstream ss(line);
-        Placement p;
-        if (line.empty() || line[0] == '#' || !(ss >> p.slot >> p.yawDeg >> p.pitchDeg >> p.scale))
+        if (line.empty() || line[0] == '#')
             continue;
-        if (p.scale > 0.05f && p.scale < 5.0f)
+        std::istringstream ss(line);
+        std::vector<float> v;
+        float x;
+        while (ss >> x)
+            v.push_back(x);
+        Placement p;
+        if (v.size() == 9) {
+            p.slot = static_cast<int>(v[0]);
+            p.pos = {v[1], v[2], v[3]};
+            p.width = v[4];
+            p.yawDeg = v[5];
+            p.pitchDeg = v[6];
+            p.followYaw = v[7] != 0;
+            p.followPitch = v[8] != 0;
+        } else if (v.size() == 4 && v[3] > 0.05f && v[3] < 5.0f) {
+            p.slot = static_cast<int>(v[0]);
+            p.yawDeg = v[1];
+            p.pitchDeg = v[2];
+            p.pos = placementRotation(p) * glm::vec3(0, 0, -kDefaultDistanceM);
+            p.width = 2.0f * kDefaultDistanceM * tanH * v[3];
+        } else {
+            continue;
+        }
+        if (p.width > 0.02f && glm::length(p.pos) >= kMinDistanceM * 0.99f)
             out.push_back(p);
     }
     return out;
@@ -367,7 +427,12 @@ constexpr const char* kShortcutsBusName = "org.rayneolinux.Shortcuts"; // claime
 
 class Arranger {
 public:
-    void request() { wanted_ = true; }
+    // `order`: KDE names of the virtual screens, left to right as they are in space.
+    void request(std::vector<std::string> order = {})
+    {
+        wanted_ = true;
+        order_ = std::move(order);
+    }
 
     void poll()
     {
@@ -379,7 +444,14 @@ public:
         }
         if (wanted_) {
             wanted_ = false;
-            pid_ = spawn(false);
+            std::vector<std::string> args;
+            if (!order_.empty()) {
+                std::string joined;
+                for (const std::string& n : order_)
+                    joined += (joined.empty() ? "" : ",") + n;
+                args = {"--order", joined};
+            }
+            pid_ = spawnTool("rayneo-arrange", args);
         }
     }
 
@@ -394,9 +466,8 @@ public:
     }
 
 private:
-    static pid_t spawn(bool restore) { return spawnTool("rayneo-arrange", restore ? std::vector<std::string>{"--restore"} : std::vector<std::string>{}); }
-
     bool wanted_ = false;
+    std::vector<std::string> order_;
     pid_t pid_ = -1;
 };
 
@@ -517,6 +588,9 @@ struct Screen {
     std::unique_ptr<ScreenCastPortal> portal;
     rn_capture* capture = nullptr;
     const char* error = nullptr;
+    std::string output;       // KDE name of its virtual monitor, once known
+    uint64_t awaitingSeq = 0; // > 0: virtual monitor not identified yet (creation order)
+    glm::vec2 lockRef{0};     // head yaw/pitch when an axis lock started (degrees)
     GLuint tex = 0;
     int width = 0, height = 0;
     uint64_t serial = 0;
@@ -577,19 +651,6 @@ struct Screen {
     float aspect() const { return (tex && height > 0) ? static_cast<float>(width) / height : 16.0f / 9.0f; }
 };
 
-glm::quat placementRotation(const Placement& p)
-{
-    return glm::angleAxis(glm::radians(p.yawDeg), glm::vec3(0, 1, 0)) *
-           glm::angleAxis(glm::radians(p.pitchDeg), glm::vec3(1, 0, 0));
-}
-
-// Yaw (left +) and pitch (up +) of where the head looks, in degrees.
-glm::vec2 gazeYawPitch(const glm::quat& head)
-{
-    const glm::vec3 f = head * glm::vec3(0, 0, -1);
-    return glm::degrees(glm::vec2(std::atan2(-f.x, -f.z), std::asin(std::clamp(f.y, -1.0f, 1.0f))));
-}
-
 class App {
 public:
     App(const Options& opt) : opt_(opt), stabilizer_(opt.stabilizeHz, opt.stabilizeBeta)
@@ -605,18 +666,18 @@ public:
     {
         if (opt_.noCapture) {
             Screen s;
-            s.place.scale = opt_.scale;
+            s.place = frontPlacement(0);
             screens_.push_back(std::move(s));
             return;
         }
-        std::vector<Placement> layout = opt_.pick ? std::vector<Placement>{} : loadLayout();
+        std::vector<Placement> layout = opt_.pick ? std::vector<Placement>{} : loadLayout(tanH_);
         // Older versions kept a single token under another name.
         const fs::path legacy = configDir() / "screencast-restore-token";
         std::error_code ec;
         if (layout.empty() && !opt_.pick && fs::exists(legacy, ec) && !fs::exists(tokenPath(0), ec))
             fs::rename(legacy, tokenPath(0), ec);
         if (layout.empty())
-            layout.push_back(Placement{0, 0, 0, opt_.scale});
+            layout.push_back(frontPlacement(0));
         for (const Placement& p : layout)
             requestScreen(p, opt_.pick ? "" : loadToken(p.slot));
     }
@@ -624,6 +685,7 @@ public:
     void tick(SDL_Window* win)
     {
         acceptSessions();
+        identifyOutputs();
         arranger_.poll();
         for (Screen& s : screens_)
             s.upload(maxAniso_);
@@ -695,37 +757,55 @@ public:
                 return "error: control on|off|toggle";
             if (control_ && !was)
                 selected_ = gazedScreen();
+            if (!control_ && was)
+                requestArrange(); // screens may have been moved: keep KDE's order matching
             return control_ ? "control: on" : "control: off";
         }
-        if (cmd == "zoom" || cmd == "move" || cmd == "center" || cmd == "remove") {
+        if (cmd == "zoom" || cmd == "move" || cmd == "depth" || cmd == "center" || cmd == "lock" || cmd == "remove") {
             Screen* s = target();
             if (!s)
                 return "error: no screen";
+            Placement& p = s->place;
+            const glm::quat r = placementRotation(p);
+            const float step = kMoveStep * p.width;
+            std::string reply = "ok";
             if (cmd == "zoom" && arg == "in")
-                s->place.scale = std::min(s->place.scale * kZoomStep, 4.0f);
+                p.width = std::min(p.width * kZoomStep, 20.0f);
             else if (cmd == "zoom" && arg == "out")
-                s->place.scale = std::max(s->place.scale / kZoomStep, 0.1f);
+                p.width = std::max(p.width / kZoomStep, 0.05f);
             else if (cmd == "zoom" && arg == "reset")
-                s->place.scale = opt_.scale;
+                p.width = defaultWidth(glm::length(p.pos));
             else if (cmd == "move" && arg == "left")
-                s->place.yawDeg += kMoveStepDeg;
+                p.pos -= r * glm::vec3(step, 0, 0); // slides along the panel's own plane
             else if (cmd == "move" && arg == "right")
-                s->place.yawDeg -= kMoveStepDeg;
+                p.pos += r * glm::vec3(step, 0, 0);
             else if (cmd == "move" && arg == "up")
-                s->place.pitchDeg = std::min(s->place.pitchDeg + kMoveStepDeg, 80.0f);
+                p.pos += r * glm::vec3(0, step, 0);
             else if (cmd == "move" && arg == "down")
-                s->place.pitchDeg = std::max(s->place.pitchDeg - kMoveStepDeg, -80.0f);
-            else if (cmd == "center") {
+                p.pos -= r * glm::vec3(0, step, 0);
+            else if (cmd == "depth" && (arg == "farther" || arg == "closer")) {
+                const float d = glm::length(p.pos);
+                const float nd = std::clamp(arg == "farther" ? d * kDepthStep : d / kDepthStep, kMinDistanceM, kMaxDistanceM);
+                p.pos *= nd / d;
+            } else if (cmd == "center") {
+                // In front of where you look, at its distance, facing you.
                 const glm::vec2 g = gazeYawPitch(head_);
-                s->place.yawDeg = g.x;
-                s->place.pitchDeg = g.y;
+                p.pos = (head_ * glm::vec3(0, 0, -1)) * glm::length(p.pos);
+                p.yawDeg = g.x;
+                p.pitchDeg = g.y;
+                s->lockRef = g; // locked axes keep following from here
+            } else if (cmd == "lock" && (arg == "horizontal" || arg == "vertical")) {
+                reply = toggleLock(*s, arg == "horizontal");
             } else if (cmd == "remove") {
                 removeScreen(s);
+                saveLayout();
+                return "ok: screen closed";
             } else {
-                return "error: zoom in|out|reset, move left|right|up|down, center, remove";
+                return "error: zoom in|out|reset, move left|right|up|down, depth farther|closer, center, "
+                       "lock horizontal|vertical, remove";
             }
             saveLayout();
-            return "ok";
+            return reply;
         }
         if (cmd == "next") {
             if (!screens_.empty())
@@ -754,6 +834,9 @@ public:
         if (cmd == "reset") { // way back from anything confusing: visible, in space, in front
             hidden_ = false;
             follow_ = false;
+            for (Screen& s : screens_)
+                s.place.followYaw = s.place.followPitch = false;
+            saveLayout();
             sendControl("recenter");
             return "ok: AR view reset";
         }
@@ -769,6 +852,67 @@ public:
     }
 
 private:
+    float defaultWidth(float distance) const { return 2.0f * distance * tanH_ * opt_.scale; }
+
+    Placement frontPlacement(int slot) const
+    {
+        Placement p;
+        p.slot = slot;
+        p.pos = {0, 0, -kDefaultDistanceM};
+        p.width = defaultWidth(kDefaultDistanceM);
+        return p;
+    }
+
+    // Rotation that moves a screen with the head on its locked axes, relative to where the
+    // head was when the lock started. Pitch turns about the screen's own horizontal axis.
+    glm::quat followRotation(const Screen& s) const
+    {
+        const Placement& p = s.place;
+        if (!p.followYaw && !p.followPitch)
+            return glm::quat(1, 0, 0, 0);
+        const glm::vec2 g = gazeYawPitch(head_);
+        const float dYaw = p.followYaw ? std::remainder(g.x - s.lockRef.x, 360.0f) : 0.0f;
+        const float dPitch = p.followPitch ? g.y - s.lockRef.y : 0.0f;
+        const float az = azimuthDeg(p.pos);
+        return yawPitchQuat(dYaw, 0) * yawPitchQuat(az, 0) * yawPitchQuat(0, dPitch) * yawPitchQuat(-az, 0);
+    }
+
+    // Placement as it is shown right now (locks applied).
+    Placement shownPlacement(const Screen& s) const
+    {
+        Placement p = s.place;
+        rotatePlacement(p, followRotation(s));
+        return p;
+    }
+
+    std::string toggleLock(Screen& s, bool horizontal)
+    {
+        Placement& p = s.place;
+        bool& flag = horizontal ? p.followYaw : p.followPitch;
+        const glm::vec2 g = gazeYawPitch(head_);
+        if (!flag) {
+            // Start following from here; the other axis (if locked) keeps its reference.
+            (horizontal ? s.lockRef.x : s.lockRef.y) = horizontal ? g.x : g.y;
+            flag = true;
+        } else {
+            // Leave the screen where it is: bake this axis' motion into the placement.
+            if (horizontal) {
+                rotatePlacement(p, yawPitchQuat(std::remainder(g.x - s.lockRef.x, 360.0f), 0));
+            } else {
+                const float az = azimuthDeg(p.pos);
+                rotatePlacement(p, yawPitchQuat(az, 0) * yawPitchQuat(0, g.y - s.lockRef.y) * yawPitchQuat(-az, 0));
+            }
+            flag = false;
+        }
+        if (p.followYaw && p.followPitch)
+            return "ok: screen follows your head";
+        if (p.followYaw)
+            return "ok: screen follows your head left-right";
+        if (p.followPitch)
+            return "ok: screen follows your head up-down";
+        return "ok: screen stays in place";
+    }
+
     void requestScreen(const Placement& p, const std::string& token)
     {
         pending_.push_back(p);
@@ -788,23 +932,76 @@ private:
             }
             if (!r.portal->restoreToken().empty())
                 saveToken(r.placement.slot, r.portal->restoreToken());
-            std::fprintf(stderr, "screen %d: node %u, %dx%d at %d,%d, source type %u\n", r.placement.slot,
-                         r.portal->nodeId(), r.portal->width(), r.portal->height(), r.portal->x(), r.portal->y(),
-                         r.portal->sourceType());
+            std::fprintf(stderr, "screen %d: node %u, %dx%d, source type %u\n", r.placement.slot, r.portal->nodeId(),
+                         r.portal->width(), r.portal->height(), r.portal->sourceType());
             Screen s;
             s.place = r.placement;
+            s.lockRef = gazeYawPitch(head_);
             s.capture = rn_capture_start(r.fd, r.portal->nodeId());
             const bool isVirtual = r.portal->sourceType() == 4;
+            if (isVirtual)
+                s.awaitingSeq = ++createdSeq_;
             s.portal = std::move(r.portal);
             screens_.push_back(std::move(s));
             std::sort(screens_.begin(), screens_.end(),
                       [](const Screen& a, const Screen& b) { return a.place.slot < b.place.slot; });
-            if (isVirtual && opt_.arrange) {
-                arranger_.request();
+            if (isVirtual && opt_.arrange)
                 arrangedOnce_ = true;
-            }
+            requestArrange();
             saveLayout();
         }
+    }
+
+    // Each virtual-screen session creates one KDE monitor ("Virtual-..."). Sessions run one
+    // after another, so new monitors are matched to screens in creation order.
+    void identifyOutputs()
+    {
+        std::vector<Screen*> waiting;
+        for (Screen& s : screens_)
+            if (s.awaitingSeq)
+                waiting.push_back(&s);
+        if (waiting.empty())
+            return;
+        std::sort(waiting.begin(), waiting.end(), [](Screen* a, Screen* b) { return a->awaitingSeq < b->awaitingSeq; });
+        int n = 0;
+        SDL_DisplayID* ids = SDL_GetDisplays(&n);
+        std::vector<std::pair<SDL_DisplayID, std::string>> unclaimed;
+        for (int i = 0; i < n; i++) {
+            const char* name = SDL_GetDisplayName(ids[i]);
+            if (!name || std::strncmp(name, "Virtual-", 8) != 0)
+                continue;
+            if (std::none_of(screens_.begin(), screens_.end(), [&](const Screen& s) { return s.output == name; }))
+                unclaimed.emplace_back(ids[i], name);
+        }
+        SDL_free(ids);
+        std::sort(unclaimed.begin(), unclaimed.end());
+        bool changed = false;
+        for (size_t i = 0; i < waiting.size() && i < unclaimed.size(); i++) {
+            waiting[i]->output = unclaimed[i].second;
+            waiting[i]->awaitingSeq = 0;
+            std::fprintf(stderr, "screen %d: KDE monitor %s\n", waiting[i]->place.slot, waiting[i]->output.c_str());
+            changed = true;
+        }
+        if (changed)
+            requestArrange();
+    }
+
+    // KDE's left-to-right order of the virtual monitors follows their order in space.
+    void requestArrange()
+    {
+        if (!opt_.arrange || opt_.noCapture)
+            return;
+        std::vector<const Screen*> known;
+        for (const Screen& s : screens_)
+            if (!s.output.empty())
+                known.push_back(&s);
+        std::sort(known.begin(), known.end(), [](const Screen* a, const Screen* b) {
+            return azimuthDeg(a->place.pos) > azimuthDeg(b->place.pos); // left first
+        });
+        std::vector<std::string> order;
+        for (const Screen* s : known)
+            order.push_back(s->output);
+        arranger_.request(order);
     }
 
     int freeSlot() const
@@ -819,22 +1016,23 @@ private:
         return slot;
     }
 
-    float halfWidthDeg(float scale) const { return glm::degrees(std::atan(tanH_ * scale)); }
-
-    // New screens go to the right of the selected (or looked-at) one, else straight ahead.
+    // New screens continue the wall of the selected (or looked-at) one, to its right, at
+    // the same size; with no screens they go in front of where you look.
     Placement placementForNew() const
     {
-        Placement p{freeSlot(), 0, 0, opt_.scale};
         const int ref = (control_ && selected_ >= 0) ? selected_ : gazedScreen();
-        if (ref >= 0) {
-            const Placement& r = screens_[ref].place;
-            p.yawDeg = r.yawDeg - (halfWidthDeg(r.scale) + halfWidthDeg(p.scale) + kGapDeg);
-            p.pitchDeg = r.pitchDeg;
-        } else {
+        if (ref < 0) {
+            Placement p = frontPlacement(freeSlot());
             const glm::vec2 g = gazeYawPitch(head_);
+            p.pos = (head_ * glm::vec3(0, 0, -1)) * kDefaultDistanceM;
             p.yawDeg = g.x;
             p.pitchDeg = g.y;
+            return p;
         }
+        Placement p = screens_[ref].place;
+        p.slot = freeSlot();
+        p.followYaw = p.followPitch = false;
+        p.pos += placementRotation(p) * glm::vec3(p.width + kGapM, 0, 0);
         return p;
     }
 
@@ -847,8 +1045,7 @@ private:
         screens_.erase(std::remove_if(screens_.begin(), screens_.end(), [&](const Screen& x) { return &x == s; }),
                        screens_.end());
         selected_ = -1;
-        if (opt_.arrange)
-            arranger_.request();
+        requestArrange();
     }
 
     Screen* target()
@@ -857,20 +1054,34 @@ private:
         return i >= 0 ? &screens_[i] : nullptr;
     }
 
-    // The screen closest to where the head points (any direction: there's always one).
+    // The screen you are looking at: the nearest one the gaze ray hits, else the one whose
+    // centre is closest to the gaze direction (there is always one).
     int gazedScreen() const
     {
         const glm::vec3 f = head_ * glm::vec3(0, 0, -1);
-        int best = -1;
-        float bestDot = -2.0f;
+        int bestHit = -1, bestNear = -1;
+        float hitDist = 1e9f, nearDot = -2.0f;
         for (size_t i = 0; i < screens_.size(); i++) {
-            const float d = glm::dot(f, placementRotation(screens_[i].place) * glm::vec3(0, 0, -1));
-            if (d > bestDot) {
-                bestDot = d;
-                best = static_cast<int>(i);
+            const Placement p = shownPlacement(screens_[i]);
+            const glm::quat r = placementRotation(p);
+            const glm::vec3 n = r * glm::vec3(0, 0, 1);
+            const float denom = glm::dot(f, n);
+            if (std::abs(denom) > 1e-4f) {
+                const float t = glm::dot(p.pos, n) / denom;
+                const glm::vec3 local = glm::conjugate(r) * (f * t - p.pos);
+                const float halfH = 0.5f * p.width / screens_[i].aspect();
+                if (t > 0 && std::abs(local.x) <= 0.5f * p.width && std::abs(local.y) <= halfH && t < hitDist) {
+                    hitDist = t;
+                    bestHit = static_cast<int>(i);
+                }
+            }
+            const float d = glm::dot(f, glm::normalize(p.pos));
+            if (d > nearDot) {
+                nearDot = d;
+                bestNear = static_cast<int>(i);
             }
         }
-        return best;
+        return bestHit >= 0 ? bestHit : bestNear;
     }
 
     void saveLayout() const
@@ -880,9 +1091,10 @@ private:
         std::error_code ec;
         fs::create_directories(configDir(), ec);
         std::ofstream f(configDir() / "screens.conf");
-        f << "# slot yaw(left+) pitch(up+) scale  -- written by rayneo-screen\n";
+        f << "# v2: slot x y z width yaw pitch followYaw followPitch  (metres, degrees; written by rayneo-screen)\n";
         auto line = [&](const Placement& p) {
-            f << p.slot << " " << p.yawDeg << " " << p.pitchDeg << " " << p.scale << "\n";
+            f << p.slot << " " << p.pos.x << " " << p.pos.y << " " << p.pos.z << " " << p.width << " " << p.yawDeg
+              << " " << p.pitchDeg << " " << (p.followYaw ? 1 : 0) << " " << (p.followPitch ? 1 : 0) << "\n";
         };
         for (const Screen& s : screens_)
             line(s.place);
@@ -893,15 +1105,20 @@ private:
     std::string status() const
     {
         std::string out;
-        char buf[200];
+        char buf[320];
         std::snprintf(buf, sizeof buf, "control mode: %s\nfollow head: %s\nhidden: %s\npending dialogs: %d\n",
                       control_ ? "on" : "off", follow_ ? "yes" : "no", hidden_ ? "yes" : "no", worker_.pending());
         out += buf;
         const int gazed = gazedScreen();
         for (size_t i = 0; i < screens_.size(); i++) {
             const Screen& s = screens_[i];
-            std::snprintf(buf, sizeof buf, "screen %d: %dx%d, yaw %.0f pitch %.0f, size %.2f%s%s\n", s.place.slot,
-                          s.width, s.height, s.place.yawDeg, s.place.pitchDeg, s.place.scale,
+            const Placement& p = s.place;
+            std::snprintf(buf, sizeof buf,
+                          "screen %d: %dx%d, %.2f m wide at %.2f m (x %.2f y %.2f z %.2f), facing yaw %.0f pitch %.0f"
+                          "%s%s, %s%s%s\n",
+                          p.slot, s.width, s.height, p.width, glm::length(p.pos), p.pos.x, p.pos.y, p.pos.z, p.yawDeg,
+                          p.pitchDeg, p.followYaw ? ", follows left-right" : "", p.followPitch ? ", follows up-down" : "",
+                          s.output.empty() ? "monitor unknown" : s.output.c_str(),
                           static_cast<int>(i) == gazed ? ", looked at" : "",
                           control_ && static_cast<int>(i) == selected_ ? ", selected" : "");
             out += buf;
@@ -917,6 +1134,7 @@ private:
         const float frameDt = std::clamp(static_cast<float>((now - lastFrameNs_) * 1e-9), 0.0f, 0.1f);
         lastFrameNs_ = now;
         float speedDegS = 0.0f;
+        bool recentered = false;
         PoseData d{};
         if (pose_.open() && pose_.read(d)) {
             staleFrames_ = (d.sampleCount == lastSampleCount_) ? staleFrames_ + 1 : 0;
@@ -926,6 +1144,7 @@ private:
             if (d.recenterCount != lastRecenterCount_) {
                 lastRecenterCount_ = d.recenterCount;
                 stabilizer_.reset(); // jump straight to the new center, don't glide there
+                recentered = true;
             }
             if ((d.flags & kPoseImuStreaming) && staleFrames_ < 30) {
                 if (!recenteredOnce_ && (d.flags & kPoseBiasCalibrated)) {
@@ -945,6 +1164,9 @@ private:
             }
         }
         head_ = haveHead_ ? stabilizer_.apply(predicted_, speedDegS, frameDt) : glm::quat(1, 0, 0, 0);
+        if (recentered) // locked screens go back to their own place in front of you
+            for (Screen& s : screens_)
+                s.lockRef = gazeYawPitch(head_);
     }
 
     void draw(SDL_Window* win)
@@ -966,16 +1188,18 @@ private:
         glBindVertexArray(vao_);
         for (size_t i = 0; i < screens_.size(); i++) {
             const Screen& s = screens_[i];
-            const float halfW = tanH_ * s.place.scale; // panels sit one unit away
+            const Placement p = shownPlacement(s);
+            const float halfW = 0.5f * p.width;
             const float halfH = halfW / s.aspect();
-            const glm::mat4 model = glm::mat4_cast(placementRotation(s.place)) *
-                                    glm::scale(glm::translate(glm::mat4(1), glm::vec3(0, 0, -1)), glm::vec3(halfW, halfH, 1));
+            const glm::mat4 model = glm::translate(glm::mat4(1), p.pos) * glm::mat4_cast(placementRotation(p)) *
+                                    glm::scale(glm::mat4(1), glm::vec3(halfW, halfH, 1));
             const glm::mat4 mvp = proj * view * model;
             glUniformMatrix4fv(uMvp_, 1, GL_FALSE, glm::value_ptr(mvp));
             glUniform1i(uHasTex_, s.tex ? 1 : 0);
             glUniform1i(uHighlight_, control_ && static_cast<int>(i) == selected_ ? 1 : 0);
-            // Frame about 6 px wide on the glasses, whatever the panel size.
-            const float px = 6.0f / (pw * s.place.scale);
+            // Frame about 6 px wide on the glasses, whatever the panel's size and distance.
+            const float viewFraction = (p.width / std::max(glm::length(p.pos), 0.1f)) / (2.0f * tanH_);
+            const float px = 6.0f / (pw * std::max(viewFraction, 0.01f));
             glUniform2f(uBorder_, px, px * s.aspect());
             glBindTexture(GL_TEXTURE_2D, s.tex);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -987,6 +1211,7 @@ private:
     Arranger arranger_;
     std::vector<Screen> screens_;
     std::vector<Placement> pending_; // requested from the portal, not here yet
+    uint64_t createdSeq_ = 0;
     bool arrangedOnce_ = false;
     bool control_ = false, follow_ = false, hidden_ = false;
     int selected_ = -1;

@@ -10,10 +10,13 @@
 //
 // Control mode grabs a few keys globally and acts on the screen you were looking at; no
 // letters, so typing while it's on doesn't trigger anything:
-//   Arrows   move the screen around you          Enter    bring it in front of you
-//   + / -    bigger / smaller                    0        default size
-//   Tab      select the next screen              Home     recenter everything
-//   Delete   close the screen                    Esc      leave control mode
+//   Arrows        slide the screen along its wall     Enter    bring it in front of you
+//   + / -         bigger / smaller                    0        default size
+//   PgUp / PgDn   push it farther / pull it closer    Tab      select the next screen
+//   Shift+Left/Right  screen follows your head left-right (toggle)
+//   Shift+Up/Down     screen follows your head up-down (toggle)
+//   Home          recenter everything                 Delete   close the screen
+//   Esc           leave control mode
 // It ends with Meta+Space, Esc, or 10 s without one of its keys. A message on the main
 // monitor shows when it turns on and off.
 //
@@ -46,7 +49,7 @@ volatile std::sig_atomic_t g_stop = 0;
 struct ModalKey {
     const char* id;
     const char* text;
-    std::vector<int> keys;
+    std::vector<QKeyCombination> keys;
     const char* command; // sent to rayneo-screen; nullptr = leave control mode
 };
 
@@ -58,6 +61,10 @@ const std::vector<ModalKey> kModalKeys = {
     {"zoom-in", "Make screen bigger", {Qt::Key_Equal, Qt::Key_Plus}, "zoom in"},
     {"zoom-out", "Make screen smaller", {Qt::Key_Minus}, "zoom out"},
     {"zoom-reset", "Default screen size", {Qt::Key_0}, "zoom reset"},
+    {"depth-farther", "Push screen farther away", {Qt::Key_PageUp}, "depth farther"},
+    {"depth-closer", "Pull screen closer", {Qt::Key_PageDown}, "depth closer"},
+    {"lock-horizontal", "Screen follows head left-right (toggle)", {Qt::SHIFT | Qt::Key_Left, Qt::SHIFT | Qt::Key_Right}, "lock horizontal"},
+    {"lock-vertical", "Screen follows head up-down (toggle)", {Qt::SHIFT | Qt::Key_Up, Qt::SHIFT | Qt::Key_Down}, "lock vertical"},
     {"center", "Bring screen in front of you", {Qt::Key_Return, Qt::Key_Enter}, "center"},
     {"next", "Select next screen", {Qt::Key_Tab}, "next"},
     {"recenter", "Recenter all screens", {Qt::Key_Home}, "recenter"},
@@ -84,10 +91,10 @@ const std::vector<GlobalKey> kGlobalKeys = {
 // Actions of earlier versions (plain-letter keys in control mode): removed from KDE.
 const char* const kStaleActions[] = {"add", "follow", "hide", "quit"};
 
-QList<QKeySequence> sequences(const std::vector<int>& keys)
+QList<QKeySequence> sequences(const std::vector<QKeyCombination>& keys)
 {
     QList<QKeySequence> out;
-    for (int k : keys)
+    for (QKeyCombination k : keys)
         out.append(QKeySequence(k));
     return out;
 }
@@ -182,7 +189,7 @@ private:
         grab(on);
         if (on) {
             idle_.start();
-            osd(QStringLiteral("AR control mode: arrows move · +/− size · Enter center · Esc done"));
+            osd(QStringLiteral("AR control mode: arrows move · +/− size · PgUp/PgDn depth · Shift+arrows follow · Esc done"));
         } else {
             idle_.stop();
             sendControl("control off", nullptr, screenSocketPath());
@@ -206,8 +213,16 @@ private:
             setControl(false);
             return;
         }
-        if (!sendControl(m.command, nullptr, screenSocketPath()))
+        std::string reply;
+        if (!sendControl(m.command, &reply, screenSocketPath())) {
             setControl(false); // rayneo-screen went away
+            return;
+        }
+        if (reply.rfind("ok: ", 0) == 0) { // e.g. which axes a screen now follows
+            while (!reply.empty() && reply.back() == '\n')
+                reply.pop_back();
+            osd(QString::fromStdString(reply.substr(4)));
+        }
     }
 
     void onGlobal(const GlobalKey& g)

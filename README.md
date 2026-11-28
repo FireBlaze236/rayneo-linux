@@ -100,14 +100,24 @@ looking at gets an orange frame, and these keys act on it:
 
 | Key | Action |
 |---|---|
-| Arrows | move the screen around you |
+| Arrows | slide the screen along its wall (left / right / up / down) |
 | `+` / `-` | bigger / smaller |
 | `0` | default size |
-| Enter | bring the screen in front of where you look |
+| PgUp / PgDn | push the screen farther away / pull it closer |
+| Shift+← / Shift+→ | screen follows your head **left-right** (toggle) |
+| Shift+↑ / Shift+↓ | screen follows your head **up-down** (toggle) |
+| Enter | bring the screen in front of where you look, facing you |
 | Home | recenter all screens in front of you |
 | Tab | select the next screen |
 | Delete | close the selected screen |
 | Esc or Meta+Space | leave control mode |
+
+Screens are flat panels at real positions in space around you. A new screen continues
+the "wall" of the screen you're looking at, to its right, like monitors side by side on a
+desk. The follow locks are per screen: a screen that follows left-right stays beside you
+as you turn but stays put when you look up or down (handy for a chat or a video); lock
+both axes and it behaves like a normal monitor glued to your view. Unlocking leaves the
+screen where it is.
 
 Control mode uses no letter keys, so typing while it is on can't trigger anything; the
 keys above don't reach your apps until you leave it (it also ends by itself after 10 s
@@ -122,8 +132,9 @@ While the app runs, KDE's monitors are lined up left to right as
 main monitor(s) | glasses' own output | virtual screen 1 | virtual screen 2 | ...
 ```
 
-so the mouse moves from one to the next in that order. On quit the glasses go back next
-to the main monitor.
+with the virtual screens in the same left-to-right order as they are in space, so the
+mouse moves from one to the next the way you see them. On quit the glasses go back next to
+the main monitor.
 
 ### Command line
 
@@ -138,6 +149,8 @@ rayneoctl brightness up|down
 rayneoctl screen status          # screens, positions, sizes
 rayneoctl screen zoom in|out|reset
 rayneoctl screen move left|right|up|down
+rayneoctl screen depth farther|closer
+rayneoctl screen lock horizontal|vertical
 rayneoctl screen add | remove | reset | quit
 ```
 
