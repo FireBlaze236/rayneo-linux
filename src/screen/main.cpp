@@ -4,6 +4,9 @@
 // session (normally a new virtual monitor) drawn as a flat panel floating around you; the
 // view counter-rotates with the head pose from rayneod so the panels stay put in space.
 //
+// This is the app to start: it brings up rayneod (head tracking) and rayneo-shortcuts
+// (Meta+Space) when they aren't running already, and stops them again on exit.
+//
 // Control mode (toggled by rayneo-shortcuts, Meta+Space by default) selects the screen you
 // are looking at and lets you move, resize, add and remove screens. Everything is also
 // reachable with `rayneoctl screen <command>`; see App::command() for the list. The window
@@ -277,8 +280,90 @@ private:
 };
 
 // ---------------------------------------------------------------------------------------
-// rayneo-arrange lines the virtual monitors up next to the desktop in KDE and moves the
-// glasses' own output out of the mouse's reach. Run without blocking the render loop.
+// Helper programs are taken from this executable's directory (build tree or install
+// prefix), falling back to PATH.
+
+pid_t spawnTool(const std::string& name, const std::vector<std::string>& args = {})
+{
+    std::error_code ec;
+    const fs::path self = fs::read_symlink("/proc/self/exe", ec);
+    std::string tool = name;
+    if (!ec && fs::exists(self.parent_path() / name))
+        tool = (self.parent_path() / name).string();
+    std::vector<char*> argv{const_cast<char*>(tool.c_str())};
+    for (const std::string& a : args)
+        argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    pid_t pid = -1;
+    if (posix_spawnp(&pid, tool.c_str(), nullptr, nullptr, argv.data(), environ) != 0) {
+        std::fprintf(stderr, "cannot run %s\n", tool.c_str());
+        return -1;
+    }
+    return pid;
+}
+
+bool dbusNameHasOwner(const char* name)
+{
+    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+    if (!bus)
+        return false;
+    GVariant* r = g_dbus_connection_call_sync(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                              "org.freedesktop.DBus", "NameHasOwner", g_variant_new("(s)", name),
+                                              G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 1000, nullptr, nullptr);
+    gboolean has = FALSE;
+    if (r) {
+        g_variant_get(r, "(b)", &has);
+        g_variant_unref(r);
+    }
+    g_object_unref(bus);
+    return has;
+}
+
+// rayneod (head tracking) and rayneo-shortcuts (Meta+Space) are started with the app when
+// they aren't already running, and stopped on exit only if the app started them.
+class Companion {
+public:
+    Companion(const char* name, bool (*running)()) : name_(name), running_(running) {}
+
+    void ensure()
+    {
+        if (running_()) {
+            std::fprintf(stderr, "%s: already running\n", name_);
+            return;
+        }
+        pid_ = spawnTool(name_);
+        if (pid_ > 0)
+            std::fprintf(stderr, "%s: started (pid %d)\n", name_, pid_);
+    }
+
+    void stop()
+    {
+        if (pid_ <= 0)
+            return;
+        kill(pid_, SIGTERM);
+        for (int i = 0; i < 30; i++) { // up to 3 s to switch the IMU off etc.
+            if (waitpid(pid_, nullptr, WNOHANG) == pid_) {
+                pid_ = -1;
+                return;
+            }
+            usleep(100000);
+        }
+        kill(pid_, SIGKILL);
+        waitpid(pid_, nullptr, 0);
+        pid_ = -1;
+    }
+
+private:
+    const char* name_;
+    bool (*running_)();
+    pid_t pid_ = -1;
+};
+
+constexpr const char* kShortcutsBusName = "org.rayneolinux.Shortcuts"; // claimed by rayneo-shortcuts
+
+// ---------------------------------------------------------------------------------------
+// rayneo-arrange lines up KDE outputs as desktop | glasses | virtual screens. Run without
+// blocking the render loop.
 
 class Arranger {
 public:
@@ -302,27 +387,14 @@ public:
     {
         if (pid_ > 0)
             waitpid(pid_, nullptr, 0);
-        pid_ = spawn(true);
+        pid_ = spawnTool("rayneo-arrange", {"--restore"});
         if (pid_ > 0)
             waitpid(pid_, nullptr, 0);
+        pid_ = -1;
     }
 
 private:
-    static pid_t spawn(bool restore)
-    {
-        std::error_code ec;
-        const fs::path self = fs::read_symlink("/proc/self/exe", ec);
-        std::string tool = "rayneo-arrange";
-        if (!ec && fs::exists(self.parent_path() / tool))
-            tool = (self.parent_path() / tool).string();
-        char* argv[] = {const_cast<char*>(tool.c_str()), const_cast<char*>(restore ? "--restore" : nullptr), nullptr};
-        pid_t pid = -1;
-        if (posix_spawnp(&pid, tool.c_str(), nullptr, nullptr, argv, environ) != 0) {
-            std::fprintf(stderr, "cannot run %s\n", tool.c_str());
-            return -1;
-        }
-        return pid;
-    }
+    static pid_t spawn(bool restore) { return spawnTool("rayneo-arrange", restore ? std::vector<std::string>{"--restore"} : std::vector<std::string>{}); }
 
     bool wanted_ = false;
     pid_t pid_ = -1;
@@ -948,6 +1020,12 @@ int main(int argc, char** argv)
         }
     }
 
+    // Head tracking first, so the IMU calibrates while the screens come up.
+    Companion driver("rayneod", [] { return sendControl("status"); });
+    Companion shortcuts("rayneo-shortcuts", [] { return dbusNameHasOwner(kShortcutsBusName); });
+    driver.ensure();
+    shortcuts.ensure();
+
     SDL_SetHint(SDL_HINT_APP_ID, "rayneo-screen");
     // The window sits on an output the mouse can't reach: it must never take the keyboard
     // (keys typed for other apps would land in it).
@@ -1034,5 +1112,7 @@ int main(int argc, char** argv)
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(win);
     SDL_Quit();
+    shortcuts.stop();
+    driver.stop();
     return 0;
 }

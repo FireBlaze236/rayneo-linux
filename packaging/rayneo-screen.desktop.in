@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RayNeo AR Screens
+GenericName=AR Virtual Screens
+Comment=Head-tracked virtual screens on RayNeo Air glasses
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/rayneo-screen
+Icon=video-display
+Terminal=false
+Categories=Utility;
+Keywords=AR;XR;glasses;RayNeo;virtual;screen;monitor;
+StartupNotify=false

@@ -55,3 +55,7 @@ endif()
 # rayneo-screen runs rayneo-arrange from its own directory: keep a copy in the build tree.
 configure_file(tools/rayneo-arrange ${CMAKE_BINARY_DIR}/rayneo-arrange COPYONLY)
 install(PROGRAMS tools/rayneo-arrange DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# App menu entry; its name matches rayneo-screen's Wayland app id.
+configure_file(packaging/rayneo-screen.desktop.in ${CMAKE_BINARY_DIR}/rayneo-screen.desktop @ONLY)
+install(FILES ${CMAKE_BINARY_DIR}/rayneo-screen.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)

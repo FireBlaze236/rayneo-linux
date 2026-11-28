@@ -10,10 +10,12 @@
 //   Tab        select the next screen            Home    recenter everything
 //   N          add a virtual screen              Delete  close the screen
 //   F          screens follow your head          H       hide / show all screens
+//   Q          quit (glasses back to a normal monitor)
 //   Esc or Meta+Space   leave control mode (also after 30 s without a key)
 //
 // All shortcuts can be changed in System Settings > Keyboard > Shortcuts > RayNeo AR Screens.
 #include <QAction>
+#include <QDBusConnection>
 #include <QGuiApplication>
 #include <QKeySequence>
 #include <QProcess>
@@ -58,6 +60,7 @@ const std::vector<ModalKey> kModalKeys = {
     {"remove", "Close the screen", {Qt::Key_Delete}, "remove"},
     {"follow", "Screens follow your head", {Qt::Key_F}, "follow toggle"},
     {"hide", "Hide or show screens", {Qt::Key_H}, "hide toggle"},
+    {"quit", "Quit AR screens", {Qt::Key_Q}, "quit", true},
     {"leave", "Leave control mode", {Qt::Key_Escape}, nullptr},
 };
 
@@ -178,6 +181,12 @@ int main(int argc, char** argv)
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("rayneo-shortcuts"));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("RayNeo AR Screens"));
+
+    // One instance per session; rayneo-screen also checks this name to see if we run.
+    if (!QDBusConnection::sessionBus().registerService(QStringLiteral("org.rayneolinux.Shortcuts"))) {
+        std::fprintf(stderr, "rayneo-shortcuts is already running\n");
+        return 0;
+    }
 
     Shortcuts shortcuts;
 
