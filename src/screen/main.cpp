@@ -193,6 +193,14 @@ glm::vec2 gazeYawPitch(const glm::quat& q)
 // Horizontal direction of a point seen from the head, degrees (left +).
 float azimuthDeg(const glm::vec3& p) { return glm::degrees(std::atan2(-p.x, -p.z)); }
 
+// "Look at" the viewer: keeps the position, turns the panel (upright) towards the head.
+void faceViewer(Placement& p)
+{
+    const glm::vec3 d = glm::normalize(p.pos);
+    p.yawDeg = azimuthDeg(d);
+    p.pitchDeg = glm::degrees(std::asin(std::clamp(d.y, -1.0f, 1.0f)));
+}
+
 // Turns a placement around the head (the origin): position and facing.
 void rotatePlacement(Placement& p, const glm::quat& q)
 {
@@ -807,6 +815,22 @@ public:
             saveLayout();
             return reply;
         }
+        if (cmd == "face") { // every screen (or with "selected", just that one) turns to face you
+            if (arg == "selected") {
+                Screen* s = target();
+                if (!s)
+                    return "error: no screen";
+                faceViewer(s->place);
+                saveLayout();
+                return "ok: screen faces you";
+            }
+            if (!arg.empty() && arg != "all")
+                return "error: face [all|selected]";
+            for (Screen& s : screens_)
+                faceViewer(s.place);
+            saveLayout();
+            return screens_.size() == 1 ? "ok: screen faces you" : "ok: screens face you";
+        }
         if (cmd == "next") {
             if (!screens_.empty())
                 selected_ = (selected_ + 1) % static_cast<int>(screens_.size());
@@ -839,6 +863,19 @@ public:
             saveLayout();
             sendControl("recenter");
             return "ok: AR view reset";
+        }
+        if (cmd == "recenter" && arg == "selected") {
+            // Turn the whole arrangement around you (about the vertical axis) so the selected
+            // screen is in front: the screens keep their positions relative to each other.
+            Screen* s = target();
+            if (!s)
+                return "error: no screen";
+            const float turn = std::remainder(gazeYawPitch(head_).x - azimuthDeg(shownPlacement(*s).pos), 360.0f);
+            const glm::quat q = yawPitchQuat(turn, 0);
+            for (Screen& x : screens_)
+                rotatePlacement(x.place, q);
+            saveLayout();
+            return "ok";
         }
         if (cmd == "recenter")
             return sendControl("recenter") ? "ok" : "error: rayneod not running";

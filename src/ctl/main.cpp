@@ -31,7 +31,8 @@ int usage()
 {
     std::fprintf(stderr,
                  "usage: rayneoctl status | recenter | sbs on|off | brightness up|down | info | watch\n"
-                 "       rayneoctl screen zoom in|out|reset | follow [on|off] | hide [on|off] | status\n");
+                 "       rayneoctl screen zoom in|out|reset | move ... | depth ... | lock ... | face [all|selected]\n"
+                 "                        | follow [on|off] | hide [on|off] | add | remove | reset | status | quit\n");
     return 2;
 }
 

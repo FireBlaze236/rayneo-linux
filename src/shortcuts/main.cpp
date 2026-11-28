@@ -8,14 +8,17 @@
 //   Meta+Ctrl+F       screens follow your head / stay in space
 //   Meta+Ctrl+Q       quit (glasses back to a normal monitor)
 //
-// Control mode grabs a few keys globally and acts on the screen you were looking at; no
-// letters, so typing while it's on doesn't trigger anything:
-//   Arrows        slide the screen along its wall     Enter    bring it in front of you
+// Control mode grabs a few keys globally and acts on the screen you were looking at. The
+// only letter is L, whose effect is harmless, so typing while it's on can't hide, close
+// or quit anything:
+//   Arrows        slide the screen along its wall     Enter    recenter (layout kept)
 //   + / -         bigger / smaller                    0        default size
 //   PgUp / PgDn   push it farther / pull it closer    Tab      select the next screen
 //   Shift+Left/Right  screen follows your head left-right (toggle)
 //   Shift+Up/Down     screen follows your head up-down (toggle)
-//   Home          recenter everything                 Delete   close the screen
+//   Shift+Enter   bring only this screen in front of you
+//   L             turn all screens to face you ("look at")
+//   Delete        close the screen
 //   Esc           leave control mode
 // It ends with Meta+Space, Esc, or 10 s without one of its keys. A message on the main
 // monitor shows when it turns on and off.
@@ -65,9 +68,10 @@ const std::vector<ModalKey> kModalKeys = {
     {"depth-closer", "Pull screen closer", {Qt::Key_PageDown}, "depth closer"},
     {"lock-horizontal", "Screen follows head left-right (toggle)", {Qt::SHIFT | Qt::Key_Left, Qt::SHIFT | Qt::Key_Right}, "lock horizontal"},
     {"lock-vertical", "Screen follows head up-down (toggle)", {Qt::SHIFT | Qt::Key_Up, Qt::SHIFT | Qt::Key_Down}, "lock vertical"},
-    {"center", "Bring screen in front of you", {Qt::Key_Return, Qt::Key_Enter}, "center"},
+    {"recenter-selected", "Recenter: turn all screens so the selected one is in front", {Qt::Key_Return, Qt::Key_Enter}, "recenter selected"},
+    {"center", "Bring only the selected screen in front of you", {Qt::SHIFT | Qt::Key_Return, Qt::SHIFT | Qt::Key_Enter}, "center"},
+    {"face", "Turn all screens to face you", {Qt::Key_L}, "face all"}, // the one letter key
     {"next", "Select next screen", {Qt::Key_Tab}, "next"},
-    {"recenter", "Recenter all screens", {Qt::Key_Home}, "recenter"},
     {"remove", "Close the screen", {Qt::Key_Delete}, "remove"},
     {"leave", "Leave control mode", {Qt::Key_Escape}, nullptr},
 };
@@ -89,7 +93,7 @@ const std::vector<GlobalKey> kGlobalKeys = {
 };
 
 // Actions of earlier versions (plain-letter keys in control mode): removed from KDE.
-const char* const kStaleActions[] = {"add", "follow", "hide", "quit"};
+const char* const kStaleActions[] = {"add", "follow", "hide", "quit", "recenter"};
 
 QList<QKeySequence> sequences(const std::vector<QKeyCombination>& keys)
 {
@@ -189,7 +193,7 @@ private:
         grab(on);
         if (on) {
             idle_.start();
-            osd(QStringLiteral("AR control mode: arrows move · +/− size · PgUp/PgDn depth · Shift+arrows follow · Esc done"));
+            osd(QStringLiteral("AR control mode: arrows move · +/− size · PgUp/PgDn depth · Enter recenter · L face you · Esc done"));
         } else {
             idle_.stop();
             sendControl("control off", nullptr, screenSocketPath());

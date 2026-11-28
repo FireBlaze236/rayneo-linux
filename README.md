@@ -16,8 +16,8 @@ stay put while you look around, like RayNeo's own Windows app.
   saved and restored on the next launch, without asking again.
 - **Per-screen follow locks**: a screen can follow your head left-right, up-down, or both,
   while the others stay put.
-- **Control mode** on a global shortcut to move, resize, push back, lock, add and remove
-  screens, using no letter keys so typing can't trigger it by accident.
+- **Control mode** on a global shortcut to move, resize, push back, turn towards you, lock,
+  add and remove screens, without keys that typing could trigger by accident.
 - **One app to launch**: it starts and stops everything else it needs.
 - **Safe for the glasses**: only a short allowlist of runtime commands is ever sent
   (sensor on/off, device info, 2D/3D, brightness). Firmware, bootloader and
@@ -87,13 +87,15 @@ Then unplug and replug the glasses if they were connected.
 
 ### First steps
 
-- **Recenter** (screens drifted, or you moved your chair): **Meta+Ctrl+Home** puts
-  everything back in front of you. In control mode, **Home** does the same and **Enter**
-  brings just the selected screen in front of you.
+- **Recenter** (screens drifted, or you moved your chair): Meta+Space, look roughly at
+  the screen you want in front, **Enter**. The whole arrangement turns with it; nothing
+  moves relative to anything else. **Meta+Ctrl+Home** is the full reset (also shows hidden
+  screens and stops following). **Shift+Enter** moves only the selected screen in front.
 - **Build a wall of screens**: look at a screen and press **Meta+Ctrl+N**. Pick "new
   virtual screen" in the dialog; it appears to the right, on the same plane and at the
   same size. Repeat for more.
 - **Rearrange**: Meta+Space, look at a screen, then arrows / PgUp / PgDn / `+` `-`.
+  Press `L` to turn every screen to face you from where it is.
   Leave control mode and KDE's monitor order updates to match.
 - **A screen that stays with you**: in control mode, **Shift+←** makes the selected
   screen follow your head left-right; **Shift+↑** adds up-down. Press again to release.
@@ -125,8 +127,9 @@ looking at gets an orange frame, and these keys act on it:
 | PgUp / PgDn | push the screen farther away / pull it closer |
 | Shift+← / Shift+→ | screen follows your head **left-right** (toggle) |
 | Shift+↑ / Shift+↓ | screen follows your head **up-down** (toggle) |
-| Enter | bring the screen in front of where you look, facing you |
-| Home | recenter all screens in front of you |
+| Enter | **recenter**: the whole arrangement turns around you so the selected screen is in front; the screens keep their positions relative to each other |
+| Shift+Enter | bring only the selected screen in front of where you look, facing you |
+| `L` | turn **all** screens to face you where they are ("look at"; a flat wall curves around you) |
 | Tab | select the next screen |
 | Delete | close the selected screen |
 | Esc or Meta+Space | leave control mode |
@@ -138,8 +141,9 @@ as you turn but stays put when you look up or down (handy for a chat or a video)
 both axes and it behaves like a normal monitor glued to your view. Unlocking leaves the
 screen where it is.
 
-Control mode uses no letter keys, so typing while it is on can't trigger anything; the
-keys above don't reach your apps until you leave it (it also ends by itself after 10 s
+The only letter key in control mode is `L`, whose effect is harmless, so typing while it
+is on can't hide, close or quit anything; the keys above don't reach your apps until you
+leave it (it also ends by itself after 10 s
 without one of them). All shortcuts can be changed in **System Settings → Keyboard →
 Shortcuts → RayNeo AR Screens**.
 
@@ -170,6 +174,8 @@ rayneoctl screen zoom in|out|reset
 rayneoctl screen move left|right|up|down
 rayneoctl screen depth farther|closer
 rayneoctl screen lock horizontal|vertical
+rayneoctl screen face [all|selected]   # turn screens to face you
+rayneoctl screen recenter selected     # turn the arrangement so that screen is in front
 rayneoctl screen add | remove | reset | quit
 ```
 
