@@ -11,8 +11,13 @@ stay put while you look around, like RayNeo's own Windows app.
 - **Head tracking**: 500 Hz IMU, gyro + accelerometer fusion with automatic gyro-bias
   calibration, motion prediction and a jitter stabilizer for steady text.
 - **Several virtual screens**: each one is a real KDE monitor you can move windows to,
-  shown as a panel in space. The layout is saved and restored on the next launch.
-- **Control mode** on a global shortcut to move, resize, add and remove screens.
+  shown as a flat panel at a real position in 3D space. New screens line up side by side
+  like monitors on a desk, and KDE's mouse order follows what you see. The layout is
+  saved and restored on the next launch, without asking again.
+- **Per-screen follow locks**: a screen can follow your head left-right, up-down, or both,
+  while the others stay put.
+- **Control mode** on a global shortcut to move, resize, push back, lock, add and remove
+  screens, using no letter keys so typing can't trigger it by accident.
 - **One app to launch**: it starts and stops everything else it needs.
 - **Safe for the glasses**: only a short allowlist of runtime commands is ever sent
   (sensor on/off, device info, 2D/3D, brightness). Firmware, bootloader and
@@ -79,6 +84,20 @@ Then unplug and replug the glasses if they were connected.
 4. A screen appears in front of you and stays fixed in space as you look around.
    Move the mouse to the right, past the main monitor and the glasses' own output, and
    it enters the virtual screen. Drag windows there like on any monitor.
+
+### First steps
+
+- **Recenter** (screens drifted, or you moved your chair): **Meta+Ctrl+Home** puts
+  everything back in front of you. In control mode, **Home** does the same and **Enter**
+  brings just the selected screen in front of you.
+- **Build a wall of screens**: look at a screen and press **Meta+Ctrl+N**. Pick "new
+  virtual screen" in the dialog; it appears to the right, on the same plane and at the
+  same size. Repeat for more.
+- **Rearrange**: Meta+Space, look at a screen, then arrows / PgUp / PgDn / `+` `-`.
+  Leave control mode and KDE's monitor order updates to match.
+- **A screen that stays with you**: in control mode, **Shift+←** makes the selected
+  screen follow your head left-right; **Shift+↑** adds up-down. Press again to release.
+- **See the room**: **Meta+Ctrl+H** hides everything; press again to bring it back.
 
 ### Shortcuts
 
@@ -172,6 +191,23 @@ screens and choose again.
 
 Logs: start `rayneo-screen` from a terminal to see what each part is doing.
 
+## Known limitations
+
+- **KDE Plasma only** for the screens, shortcuts and layout (the head-tracking driver
+  works anywhere).
+- **Virtual screens are 1920x1080**: KDE's portal picks the size.
+- **Frames are copied through system memory** (about 0.5 GB/s per 1080p screen at 60 fps).
+  Fine for a few screens; zero-copy GPU sharing (DMA-BUF) is planned.
+- **3DoF only**: the glasses track rotation, not position, so leaning in doesn't move you
+  closer to a screen.
+- **KDE removed a virtual screen by itself once** during testing, without any message
+  saying why. If a screen goes black or the mouse can't reach it, quit (Meta+Ctrl+Q) and
+  start the app again; the screens come back without the dialog. Automatic recovery is
+  planned.
+- **The glasses' own output stays in the layout** between the main monitor and the
+  virtual screens. The mouse crosses it on the way (the cursor is visible there, at a fixed
+  spot in your view).
+
 ## Uninstall
 
 ```sh
@@ -185,9 +221,12 @@ rm -r ~/.config/rayneo
 | Program | Role |
 |---|---|
 | `rayneod` | Opens the glasses' HID interface (hidraw), switches the sensor stream on, fuses it into a head orientation and publishes it through shared memory. Handles replugging and the glasses' sleep/wake. |
-| `rayneo-screen` | The app. Fullscreen window on the glasses; each screen is a KDE screen-cast portal session (normally a new virtual monitor) captured through PipeWire and drawn as a panel in space, counter-rotated by the head pose. Starts `rayneod` and `rayneo-shortcuts` when needed. |
-| `rayneo-shortcuts` | Registers the global shortcuts with KDE; grabs the control-mode keys only while control mode is on. |
-| `rayneo-arrange` | Lines up the KDE outputs (finds the glasses by the name in their EDID). |
+| `rayneo-screen` | The app. Fullscreen window on the glasses (it never takes the keyboard). Each screen is a KDE screen-cast portal session, normally a new virtual monitor, captured through PipeWire and drawn as a flat panel with a 3D position, size and facing; the view counter-rotates with the predicted, stabilized head pose. It matches each session to the KDE monitor it created, so KDE's order can follow the order in space. Starts `rayneod` and `rayneo-shortcuts` when needed and stops them on quit. |
+| `rayneo-shortcuts` | Registers the global shortcuts with KDE; grabs the control-mode keys only while control mode is on and shows Plasma on-screen messages. |
+| `rayneo-arrange` | Lines up the KDE outputs (finds the glasses by the name in their EDID; `--order` gives the virtual monitors' left-to-right order). |
+
+Settings live in `~/.config/rayneo/`: `screens.conf` (one line per screen: position,
+width, facing and follow locks) and one portal restore token per screen.
 
 The glasses speak 64-byte HID reports: the host sends `66 <command> <value> …`, the
 glasses answer `99 <type> …`. Type `0x65` frames carry the IMU sample (accelerometer in
